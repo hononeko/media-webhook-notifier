@@ -9,7 +9,7 @@ graalvm-plugin = "1.1.20"
 logback = "1.6.8"
 hoplite = "2.9.0"
 mockk = "1.14.13"
-ktlint-plugin = "14.2.0"
+ktlint-plugin = "15.0.0"
 jedis = "8.1.0"
 testcontainers = "2.0.5"
 
