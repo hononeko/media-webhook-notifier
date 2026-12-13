@@ -69,6 +69,7 @@ Pick the client with `DOWNLOAD_CLIENT_TYPE` or the scheme of `DOWNLOAD_CLIENT_UR
 | `DOWNLOAD_CLIENT_POLL_INTERVAL_SECONDS` | `5` | Tracking update polling interval (in seconds) |
 | `DOWNLOAD_CLIENT_MAX_POLLING_MINUTES` | `30` | Max duration to track a single download |
 | `DOWNLOAD_CLIENT_STALLED_TIMEOUT_MINUTES` | `15` | Timeout before alerting a download is stalled |
+| `DOWNLOAD_CLIENT_STALLED_COOLDOWN_MINUTES` | `1440` | Cooldown (in minutes) to suppress duplicate download cards after a download stalls or hits max polling; also tags the torrent with `<tagPrefix>stalled` until completion (`<= 0` disables) |
 | `DOWNLOAD_CLIENT_MISSING_GRACE_ATTEMPTS` | `6` | Consecutive polls a download may be missing from the client before tracking stops |
 | `DOWNLOAD_CLIENT_DEBOUNCE_SECONDS` | `5` | Sliding window to batch rapid multi-episode grabs, imports, and upgrades |
 | `DOWNLOAD_CLIENT_WEBUI_PUBLIC_URL` | `""` | Public URL of the client's web UI for "Open WebUI" buttons |

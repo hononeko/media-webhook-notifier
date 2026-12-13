@@ -1019,4 +1019,230 @@ class DownloadTrackerEngineTest {
             assertEquals(1, publisher.completedCards.size)
             assertEquals(0, sharedB.allSnapshots().size)
         }
+
+    @Test
+    fun `stalling tags the torrent and suppresses duplicate cards on retries`() =
+        runTest {
+            val testScope = TestScope(StandardTestDispatcher(testScheduler))
+            val publisher = newPublisher()
+            val stalledDownloads = StalledDownloads(stateStore = InMemoryStateStore(), cooldownSeconds = 3600L)
+            val stalledProgress =
+                DownloadItemProgress(
+                    id = "hash_stalled_99",
+                    name = "Food Wars! S2",
+                    progressPercent = 99.16,
+                    progressRatio = 0.9916,
+                    downloadSpeedBytesPerSec = 0L,
+                    uploadSpeedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    totalSizeBytes = 5_760_000_000L,
+                    downloadedBytes = 5_710_000_000L,
+                    state = DownloadState.STALLED,
+                    tags = listOf("mwn_msg:msg_live", "mwn_photo:0")
+                )
+            val client = FakeTorrentClient { Either.Right(stalledProgress) }
+            val engine =
+                DownloadTrackerEngine(
+                    downloadClient = client,
+                    notificationPublisher = publisher,
+                    activeTrackerStore = InMemoryActiveTrackerStore(),
+                    config = DownloadTrackerConfig(pollIntervalSeconds = 1, stalledTimeoutMinutes = 1),
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
+            val grab =
+                MediaPayload.ArrGrab(
+                    source = AppSource.SONARR,
+                    downloadId = "hash_stalled_99",
+                    title = "Food Wars! S2",
+                    seriesOrMovieTitle = "Food Wars! S2"
+                )
+
+            assertEquals(Either.Right(TrackingStart.STARTED), engine.track("hash_stalled_99", grab))
+            assertEquals(1, publisher.sentCards.size)
+
+            testScope.advanceTimeBy(65_000L)
+
+            assertEquals(1, publisher.cancelledCards.size)
+            assertEquals(0, engine.activeTrackerCount())
+            assertTrue(client.addedTags.any { it.first == "hash_stalled_99" && "mwn_stalled" in it.second })
+            assertFalse(client.deletedTags.flatten().contains("mwn_stalled"))
+            assertTrue(stalledDownloads.isSuppressed("hash_stalled_99"))
+
+            // Retrying track() for the same stalled hash must not send another card.
+            assertEquals(Either.Right(TrackingStart.STALLED_SUPPRESSED), engine.track("hash_stalled_99", grab))
+            assertEquals(1, publisher.sentCards.size)
+            assertEquals(0, engine.activeTrackerCount())
+        }
+
+    @Test
+    fun `reaching maxPollingMinutes marks the download stalled so retries stay quiet`() =
+        runTest {
+            val testScope = TestScope(StandardTestDispatcher(testScheduler))
+            val publisher = newPublisher()
+            val stalledDownloads = StalledDownloads(stateStore = InMemoryStateStore(), cooldownSeconds = 3600L)
+            val client = FakeTorrentClient { hash -> halfway(hash) }
+            val engine =
+                DownloadTrackerEngine(
+                    downloadClient = client,
+                    notificationPublisher = publisher,
+                    activeTrackerStore = InMemoryActiveTrackerStore(),
+                    config = DownloadTrackerConfig(pollIntervalSeconds = 1, maxPollingMinutes = 1),
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
+            val grab =
+                MediaPayload.ArrGrab(
+                    source = AppSource.SONARR,
+                    downloadId = "hash_max_poll",
+                    title = "Slow Show",
+                    seriesOrMovieTitle = "Slow Show"
+                )
+
+            engine.track("hash_max_poll", grab)
+            testScope.advanceTimeBy(65_000L)
+
+            assertTrue(client.addedTags.any { it.first == "hash_max_poll" && "mwn_stalled" in it.second })
+            assertTrue(stalledDownloads.isSuppressed("hash_max_poll"))
+            assertEquals(Either.Right(TrackingStart.STALLED_SUPPRESSED), engine.track("hash_max_poll", grab))
+            assertEquals(1, publisher.sentCards.size)
+        }
+
+    @Test
+    fun `partial multi-torrent stall only marks incomplete items as stalled`() =
+        runTest {
+            val testScope = TestScope(StandardTestDispatcher(testScheduler))
+            val publisher = newPublisher()
+            val stalledDownloads = StalledDownloads(stateStore = InMemoryStateStore(), cooldownSeconds = 3600L)
+            val completedEp =
+                DownloadItemProgress(
+                    id = "ep1",
+                    name = "Show.S01E01",
+                    progressPercent = 100.0,
+                    progressRatio = 1.0,
+                    downloadSpeedBytesPerSec = 0L,
+                    uploadSpeedBytesPerSec = 0L,
+                    etaSeconds = 0L,
+                    totalSizeBytes = 1000L,
+                    downloadedBytes = 1000L,
+                    state = DownloadState.COMPLETED
+                )
+            val stalledEp =
+                DownloadItemProgress(
+                    id = "ep2",
+                    name = "Show.S01E02",
+                    progressPercent = 99.0,
+                    progressRatio = 0.99,
+                    downloadSpeedBytesPerSec = 0L,
+                    uploadSpeedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    totalSizeBytes = 1000L,
+                    downloadedBytes = 990L,
+                    state = DownloadState.STALLED
+                )
+            val aggregate = DownloadProgressAggregator.aggregate("ep1|ep2", listOf(completedEp, stalledEp))
+            val client = FakeTorrentClient { Either.Right(aggregate) }
+            val engine =
+                DownloadTrackerEngine(
+                    downloadClient = client,
+                    notificationPublisher = publisher,
+                    activeTrackerStore = InMemoryActiveTrackerStore(),
+                    config = DownloadTrackerConfig(pollIntervalSeconds = 1, stalledTimeoutMinutes = 1),
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
+            val grab =
+                MediaPayload.ArrGrab(
+                    source = AppSource.SONARR,
+                    downloadId = "ep1|ep2",
+                    downloadIds = listOf("ep1", "ep2"),
+                    title = "Show S01",
+                    seriesOrMovieTitle = "Show"
+                )
+
+            engine.track("ep1|ep2", grab)
+            testScope.advanceTimeBy(65_000L)
+
+            assertTrue(client.addedTags.any { it.first == "ep2" && "mwn_stalled" in it.second })
+            assertFalse(client.addedTags.any { it.first == "ep1" && "mwn_stalled" in it.second })
+            assertTrue(stalledDownloads.isSuppressed("ep2"))
+            assertFalse(stalledDownloads.isSuppressed("ep1"))
+        }
+
+    @Test
+    fun `missing torrents are not marked stalled so delayed client handoffs can still be tracked`() =
+        runTest {
+            val testScope = TestScope(StandardTestDispatcher(testScheduler))
+            val publisher = newPublisher()
+            val stalledDownloads = StalledDownloads(stateStore = InMemoryStateStore(), cooldownSeconds = 3600L)
+            val client = FakeTorrentClient { Either.Right(null) }
+            val engine =
+                DownloadTrackerEngine(
+                    downloadClient = client,
+                    notificationPublisher = publisher,
+                    activeTrackerStore = InMemoryActiveTrackerStore(),
+                    config = DownloadTrackerConfig(pollIntervalSeconds = 1, missingGraceAttempts = 2),
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
+            val grab =
+                MediaPayload.ArrGrab(
+                    source = AppSource.SONARR,
+                    downloadId = "hash_missing",
+                    title = "Delayed",
+                    seriesOrMovieTitle = "Delayed"
+                )
+
+            engine.track("hash_missing", grab)
+            testScope.advanceTimeBy(3_000L)
+
+            assertFalse(client.addedTags.any { "mwn_stalled" in it.second })
+            assertFalse(stalledDownloads.isSuppressed("hash_missing"))
+        }
+
+    @Test
+    fun `disabling suppressStalledRetries skips stalled tagging and retry suppression`() =
+        runTest {
+            val testScope = TestScope(StandardTestDispatcher(testScheduler))
+            val publisher = newPublisher()
+            val stalledDownloads = StalledDownloads(stateStore = InMemoryStateStore(), cooldownSeconds = 0L)
+            val stalledProgress =
+                DownloadItemProgress(
+                    id = "hash_unsuppressed",
+                    name = "Show",
+                    progressPercent = 99.0,
+                    progressRatio = 0.99,
+                    downloadSpeedBytesPerSec = 0L,
+                    uploadSpeedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    totalSizeBytes = 1000L,
+                    downloadedBytes = 990L,
+                    state = DownloadState.STALLED
+                )
+            val client = FakeTorrentClient { Either.Right(stalledProgress) }
+            val engine =
+                DownloadTrackerEngine(
+                    downloadClient = client,
+                    notificationPublisher = publisher,
+                    activeTrackerStore = InMemoryActiveTrackerStore(),
+                    config =
+                        DownloadTrackerConfig(
+                            pollIntervalSeconds = 1,
+                            stalledTimeoutMinutes = 1,
+                            suppressStalledRetries = false
+                        ),
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
+            val grab =
+                MediaPayload.ArrGrab(
+                    source = AppSource.SONARR,
+                    downloadId = "hash_unsuppressed",
+                    title = "Show",
+                    seriesOrMovieTitle = "Show"
+                )
+
+            engine.track("hash_unsuppressed", grab)
+            testScope.advanceTimeBy(65_000L)
+
+            assertFalse(client.addedTags.any { "mwn_stalled" in it.second })
+            assertEquals(Either.Right(TrackingStart.STARTED), engine.track("hash_unsuppressed", grab))
+            assertEquals(2, publisher.sentCards.size)
+            engine.stopAll()
+        }
 }

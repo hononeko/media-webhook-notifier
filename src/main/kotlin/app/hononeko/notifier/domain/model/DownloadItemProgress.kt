@@ -49,5 +49,12 @@ enum class DownloadState(
     QUEUED(isComplete = false, isStalled = false),
     ALLOCATING_METADATA(isComplete = false, isStalled = false),
     CHECKING(isComplete = false, isStalled = false),
-    UNKNOWN(isComplete = false, isStalled = false)
+    UNKNOWN(isComplete = false, isStalled = false);
+
+    val isActivelyDownloading: Boolean
+        get() =
+            when (this) {
+                DOWNLOADING, ALLOCATING_METADATA -> true
+                STALLED, COMPLETED, UPLOADING, PAUSED, QUEUED, CHECKING, UNKNOWN -> false
+            }
 }

@@ -1,5 +1,6 @@
 package app.hononeko.notifier.domain.service
 
+import app.hononeko.notifier.adapter.outbound.state.InMemoryStateStore
 import app.hononeko.notifier.adapter.outbound.tracker.InMemoryActiveTrackerStore
 import app.hononeko.notifier.domain.error.DomainError
 import app.hononeko.notifier.domain.model.AppSource
@@ -820,5 +821,308 @@ class DownloadReconciliationServiceTest {
 
             assertEquals(listOf("hash_done" to "42"), resumed.toList())
             assertTrue(started.isEmpty(), "finished downloads without a card must not get one")
+        }
+
+    @Test
+    fun `should skip stalled-tagged and recently-stalled downloads even when they briefly resume downloading`() =
+        runTest {
+            val stalledDownloads = StalledDownloads(stateStore = InMemoryStateStore(), cooldownSeconds = 3600L)
+            stalledDownloads.markStalled("hash_in_store")
+
+            val taggedStalled =
+                DownloadItemProgress(
+                    id = "hash_with_stalled_tag",
+                    name = "Food Wars! S2",
+                    progressPercent = 99.16,
+                    progressRatio = 0.9916,
+                    downloadSpeedBytesPerSec = 0L,
+                    uploadSpeedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    totalSizeBytes = 5_760_000_000L,
+                    downloadedBytes = 5_710_000_000L,
+                    state = DownloadState.DOWNLOADING,
+                    tags = listOf("sonarr", "mwn_stalled")
+                )
+            val suppressedInStore =
+                taggedStalled.copy(
+                    id = "hash_in_store",
+                    tags = emptyList()
+                )
+            val freshDownload =
+                taggedStalled.copy(
+                    id = "hash_fresh",
+                    name = "Fresh Episode",
+                    progressPercent = 12.0,
+                    progressRatio = 0.12,
+                    downloadSpeedBytesPerSec = 5_000_000L,
+                    tags = emptyList()
+                )
+
+            val started = Collections.synchronizedList(mutableListOf<String>())
+            val client =
+                object : DownloadClientPort {
+                    override suspend fun getProgress(
+                        downloadId: String
+                    ): Either<DomainError.DownloadClientError, DownloadItemProgress?> = Either.Right(null)
+
+                    override suspend fun getActiveDownloads(
+                        filter: String
+                    ): Either<DomainError.DownloadClientError, List<DownloadItemProgress>> =
+                        if (filter == "downloading") {
+                            Either.Right(listOf(taggedStalled, suppressedInStore, freshDownload))
+                        } else {
+                            Either.Right(emptyList())
+                        }
+                }
+            val service =
+                DownloadReconciliationService(
+                    downloadClient = client,
+                    trackDownloadUseCase = { hash, _ ->
+                        started += hash
+                        Either.Right(TrackingStart.STARTED)
+                    },
+                    activeTrackerStore = InMemoryActiveTrackerStore(),
+                    notificationPublisher = newPublisher(),
+                    stalledDownloads = stalledDownloads
+                )
+
+            val count = service.reconcile()
+            assertEquals(1, count)
+            assertEquals(listOf("hash_fresh"), started.toList())
+        }
+
+    @Test
+    fun `should not adopt untagged torrents that are stalled, paused, queued, checking, or unknown`() =
+        runTest {
+            fun torrent(
+                id: String,
+                state: DownloadState,
+                tags: List<String> = emptyList()
+            ) = DownloadItemProgress(
+                id = id,
+                name = "Item-$id",
+                progressPercent = 99.0,
+                progressRatio = 0.99,
+                downloadSpeedBytesPerSec = 0L,
+                uploadSpeedBytesPerSec = 0L,
+                etaSeconds = -1L,
+                totalSizeBytes = 1000L,
+                downloadedBytes = 990L,
+                state = state,
+                tags = tags
+            )
+
+            val started = Collections.synchronizedList(mutableListOf<String>())
+            val resumed = Collections.synchronizedList(mutableListOf<String>())
+            val client =
+                object : DownloadClientPort {
+                    override suspend fun getProgress(
+                        downloadId: String
+                    ): Either<DomainError.DownloadClientError, DownloadItemProgress?> = Either.Right(null)
+
+                    override suspend fun getActiveDownloads(
+                        filter: String
+                    ): Either<DomainError.DownloadClientError, List<DownloadItemProgress>> =
+                        if (filter == "downloading") {
+                            Either.Right(
+                                listOf(
+                                    torrent("untagged_stalled", DownloadState.STALLED),
+                                    torrent("untagged_paused", DownloadState.PAUSED),
+                                    torrent("untagged_queued", DownloadState.QUEUED),
+                                    torrent("untagged_checking", DownloadState.CHECKING),
+                                    torrent("untagged_unknown", DownloadState.UNKNOWN),
+                                    torrent("untagged_meta", DownloadState.ALLOCATING_METADATA),
+                                    torrent("tagged_stalled", DownloadState.STALLED, listOf("mwn_msg:77"))
+                                )
+                            )
+                        } else {
+                            Either.Right(emptyList())
+                        }
+                }
+            val tracker =
+                object : TrackDownloadUseCase {
+                    override suspend fun track(
+                        hash: String,
+                        initialPayload: MediaPayload.ArrGrab
+                    ): Either<DomainError, TrackingStart> {
+                        started += hash
+                        return Either.Right(TrackingStart.STARTED)
+                    }
+
+                    override suspend fun trackExisting(
+                        hash: String,
+                        payload: MediaPayload.ArrGrab,
+                        handle: NotificationHandle,
+                        isPhoto: Boolean
+                    ): Either<DomainError, TrackingStart> {
+                        resumed += hash
+                        return Either.Right(TrackingStart.STARTED)
+                    }
+                }
+            val service =
+                DownloadReconciliationService(
+                    downloadClient = client,
+                    trackDownloadUseCase = tracker,
+                    activeTrackerStore = InMemoryActiveTrackerStore(),
+                    notificationPublisher = newPublisher()
+                )
+
+            val count = service.reconcile()
+            assertEquals(2, count)
+            assertEquals(listOf("untagged_meta"), started.toList())
+            assertEquals(listOf("tagged_stalled"), resumed.toList())
+        }
+
+    @Test
+    fun `should clear stalled tag and cooldown entry when a previously stalled download completes`() =
+        runTest {
+            val stalledDownloads = StalledDownloads(stateStore = InMemoryStateStore(), cooldownSeconds = 3600L)
+            stalledDownloads.markStalled("hash_recovered")
+
+            val removedTags = Collections.synchronizedList(mutableListOf<Pair<String, List<String>>>())
+            val completedStalled =
+                DownloadItemProgress(
+                    id = "hash_recovered",
+                    name = "Food Wars! S2",
+                    progressPercent = 100.0,
+                    progressRatio = 1.0,
+                    downloadSpeedBytesPerSec = 0L,
+                    uploadSpeedBytesPerSec = 0L,
+                    etaSeconds = 0L,
+                    totalSizeBytes = 5_760_000_000L,
+                    downloadedBytes = 5_760_000_000L,
+                    state = DownloadState.COMPLETED,
+                    tags = listOf("sonarr", "mwn_stalled")
+                )
+            val client =
+                object : DownloadClientPort {
+                    override suspend fun getProgress(
+                        downloadId: String
+                    ): Either<DomainError.DownloadClientError, DownloadItemProgress?> = Either.Right(null)
+
+                    override suspend fun getActiveDownloads(
+                        filter: String
+                    ): Either<DomainError.DownloadClientError, List<DownloadItemProgress>> =
+                        if (filter == "completed") Either.Right(listOf(completedStalled)) else Either.Right(emptyList())
+
+                    override suspend fun removeTags(
+                        downloadId: String,
+                        tags: List<String>
+                    ): Either<DomainError.DownloadClientError, Unit> {
+                        removedTags += downloadId to tags
+                        return Either.Right(Unit)
+                    }
+                }
+            val service =
+                DownloadReconciliationService(
+                    downloadClient = client,
+                    trackDownloadUseCase = { _, _ -> Either.Right(TrackingStart.STARTED) },
+                    activeTrackerStore = InMemoryActiveTrackerStore(),
+                    notificationPublisher = newPublisher(),
+                    stalledDownloads = stalledDownloads
+                )
+
+            val count = service.reconcile()
+            assertEquals(0, count)
+            assertEquals(listOf("hash_recovered" to listOf("mwn_stalled")), removedTags.toList())
+            assertEquals(false, stalledDownloads.isSuppressed("hash_recovered"))
+        }
+
+    @Test
+    fun `end-to-end stalled torrent never spawns duplicate cards on subsequent reconciliation sweeps`() =
+        runTest {
+            val testScope = TestScope(StandardTestDispatcher(testScheduler))
+            val store = InMemoryActiveTrackerStore()
+            val publisher = newPublisher()
+            val stalledDownloads = StalledDownloads(stateStore = InMemoryStateStore(), cooldownSeconds = 3600L)
+
+            val torrentTags = Collections.synchronizedSet(mutableSetOf("sonarr"))
+            var torrentState = DownloadState.STALLED
+
+            fun currentTorrent() =
+                DownloadItemProgress(
+                    id = "foodwars99",
+                    name = "Food Wars! S2",
+                    progressPercent = 99.16,
+                    progressRatio = 0.9916,
+                    downloadSpeedBytesPerSec = 0L,
+                    uploadSpeedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    totalSizeBytes = 5_760_000_000L,
+                    downloadedBytes = 5_710_000_000L,
+                    state = torrentState,
+                    tags = torrentTags.toList()
+                )
+
+            val client =
+                object : DownloadClientPort {
+                    override suspend fun getProgress(
+                        downloadId: String
+                    ): Either<DomainError.DownloadClientError, DownloadItemProgress?> = Either.Right(currentTorrent())
+
+                    override suspend fun getActiveDownloads(
+                        filter: String
+                    ): Either<DomainError.DownloadClientError, List<DownloadItemProgress>> =
+                        if (filter ==
+                            "downloading"
+                        ) {
+                            Either.Right(listOf(currentTorrent()))
+                        } else {
+                            Either.Right(emptyList())
+                        }
+
+                    override suspend fun addTags(
+                        downloadId: String,
+                        tags: List<String>
+                    ): Either<DomainError.DownloadClientError, Unit> {
+                        torrentTags.addAll(tags)
+                        return Either.Right(Unit)
+                    }
+
+                    override suspend fun removeTags(
+                        downloadId: String,
+                        tags: List<String>
+                    ): Either<DomainError.DownloadClientError, Unit> {
+                        torrentTags.removeAll(tags.toSet())
+                        return Either.Right(Unit)
+                    }
+                }
+
+            val engine =
+                DownloadTrackerEngine(
+                    downloadClient = client,
+                    notificationPublisher = publisher,
+                    activeTrackerStore = store,
+                    config = DownloadTrackerConfig(pollIntervalSeconds = 1, stalledTimeoutMinutes = 1),
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
+            val reconciliation =
+                DownloadReconciliationService(
+                    downloadClient = client,
+                    trackDownloadUseCase = engine,
+                    activeTrackerStore = store,
+                    notificationPublisher = publisher,
+                    stalledDownloads = stalledDownloads
+                )
+
+            // Initial grab starts tracking and eventually stalls
+            val grab =
+                MediaPayload.ArrGrab(
+                    source = AppSource.SONARR,
+                    downloadId = "foodwars99",
+                    title = "Food Wars! S2",
+                    seriesOrMovieTitle = "Food Wars! S2"
+                )
+            assertEquals(Either.Right(TrackingStart.STARTED), engine.track("foodwars99", grab))
+            testScope.advanceTimeBy(65_000L)
+            assertEquals(1, publisher.sentCards.size)
+            assertEquals(1, publisher.cancelledCards.size)
+            assertTrue("mwn_stalled" in torrentTags)
+
+            // Torrent briefly flips back to DOWNLOADING (retrying peers) across multiple sweeps
+            torrentState = DownloadState.DOWNLOADING
+            assertEquals(0, reconciliation.reconcile())
+            assertEquals(0, reconciliation.reconcile())
+            assertEquals(1, publisher.sentCards.size, "stalled torrent must not resend download cards")
         }
 }

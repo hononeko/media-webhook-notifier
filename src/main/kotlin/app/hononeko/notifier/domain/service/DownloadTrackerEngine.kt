@@ -40,6 +40,7 @@ data class DownloadTrackerConfig(
     val missingGraceAttempts: Int = 6,
     val webuiPublicUrl: String? = null,
     val tagPrefix: String = "mwn_",
+    val suppressStalledRetries: Boolean = true,
     /** Whether a template event is announced at all (`enabled: false` in the templates turns it off). */
     val isEventEnabled: (String) -> Boolean = { CardTemplates.templateEngine.isEnabled(it) }
 )
@@ -54,6 +55,7 @@ class DownloadTrackerEngine(
     private val leases: TrackingLeases? = null
 ) : TrackDownloadUseCase {
     internal var sharedTrackers: SharedTrackerRegistry? = null
+    internal var stalledDownloads: StalledDownloads? = null
     private val pollIntervalSeconds: Long get() = config.pollIntervalSeconds
     private val maxPollingMinutes: Long get() = config.maxPollingMinutes
     private val stalledTimeoutMinutes: Long get() = config.stalledTimeoutMinutes
@@ -90,6 +92,10 @@ class DownloadTrackerEngine(
             if (activeTrackerStore.isTracking(normalizedHash)) {
                 logger.info("Download tracker already running for hash: {}", normalizedHash)
                 return@withLock Either.Right(TrackingStart.ALREADY_TRACKED)
+            }
+            if (config.suppressStalledRetries && stalledDownloads?.isSuppressed(normalizedHash) == true) {
+                logger.info("Download {} already stalled recently; skipping duplicate tracking card", normalizedHash)
+                return@withLock Either.Right(TrackingStart.STALLED_SUPPRESSED)
             }
             if (!leases.acquireOrSkip(normalizedHash)) {
                 return@withLock Either.Right(TrackingStart.TRACKED_ELSEWHERE)
@@ -237,6 +243,7 @@ class DownloadTrackerEngine(
                     config.isEventEnabled(STALLED_EVENT)
                 )
                 trackingTags.cleanup(hash, handle)
+                recordStalledDownload(hash, state.lastKnownProgress, config, trackingTags, stalledDownloads)
                 activeTrackerStore.cancel(hash)
                 sharedTrackers?.recordFinished(hash)
             }
@@ -341,6 +348,7 @@ class DownloadTrackerEngine(
                 config.isEventEnabled(COMPLETE_EVENT)
             )
             trackingTags.cleanup(hash, handle)
+            stalledDownloads?.clear(hash)
             activeTrackerStore.complete(hash)
             sharedTrackers?.recordFinished(hash)
             state.stalledDurationSeconds = 0L
@@ -367,6 +375,7 @@ class DownloadTrackerEngine(
                 config.isEventEnabled(STALLED_EVENT)
             )
             trackingTags.cleanup(hash, handle)
+            recordStalledDownload(hash, progress, config, trackingTags, stalledDownloads)
             activeTrackerStore.cancel(hash)
             sharedTrackers?.recordFinished(hash)
             return true
@@ -423,4 +432,32 @@ private suspend fun NotificationPublisherPort.finishLiveCard(
         complete -> completeProgress(handle, card)
         else -> cancelProgress(handle, card)
     }
+}
+
+private suspend fun recordStalledDownload(
+    hash: String,
+    progress: DownloadItemProgress?,
+    config: DownloadTrackerConfig,
+    trackingTags: TrackingTags,
+    stalledDownloads: StalledDownloads?
+) {
+    if (!config.suppressStalledRetries) return
+    val stalledHash = stalledHashOf(hash, progress) ?: return
+    trackingTags.markStalled(stalledHash)
+    stalledDownloads?.markStalled(stalledHash, progress?.downloadedBytes ?: 0L)
+}
+
+private fun stalledHashOf(
+    hash: String,
+    progress: DownloadItemProgress?
+): String? {
+    val items = progress?.items.orEmpty()
+    if (items.isEmpty()) return hash
+    val incomplete =
+        items
+            .filterNot { it.state.isComplete || it.progressPercent >= 100.0 }
+            .map { it.id.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    return incomplete.takeIf { it.isNotEmpty() }?.joinToString("|")
 }

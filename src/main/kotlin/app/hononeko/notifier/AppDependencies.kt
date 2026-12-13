@@ -43,6 +43,7 @@ import app.hononeko.notifier.domain.service.PodHeartbeat
 import app.hononeko.notifier.domain.service.ReconciliationConfig
 import app.hononeko.notifier.domain.service.SeasonDebouncer
 import app.hononeko.notifier.domain.service.SharedTrackerRegistry
+import app.hononeko.notifier.domain.service.StalledDownloads
 import app.hononeko.notifier.domain.service.SystemHealthService
 import app.hononeko.notifier.domain.service.TemplateEngine
 import app.hononeko.notifier.domain.service.TrackingLeases
@@ -349,6 +350,11 @@ private fun buildTracking(
     val trackingLeases = Tracking.leasesFor(config, infra)
     val trackingSharedTrackers = Tracking.sharedFor(config, infra)
     val dc = config.downloadClient
+    val stalledDownloads =
+        StalledDownloads(
+            stateStore = infra.stateStore,
+            cooldownSeconds = dc.stalledCooldownMinutes.coerceAtLeast(0L) * 60L
+        )
     val downloadTracker =
         DownloadTrackerEngine(
             downloadClient = infra.downloadClient,
@@ -356,16 +362,20 @@ private fun buildTracking(
             activeTrackerStore = infra.activeTrackerStore,
             config =
                 DownloadTrackerConfig(
-                    dc.pollIntervalSeconds,
-                    dc.maxPollingMinutes,
-                    dc.stalledTimeoutMinutes,
-                    dc.missingGraceAttempts,
-                    dc.webuiPublicUrl,
-                    dc.tagPrefix
+                    pollIntervalSeconds = dc.pollIntervalSeconds,
+                    maxPollingMinutes = dc.maxPollingMinutes,
+                    stalledTimeoutMinutes = dc.stalledTimeoutMinutes,
+                    missingGraceAttempts = dc.missingGraceAttempts,
+                    webuiPublicUrl = dc.webuiPublicUrl,
+                    tagPrefix = dc.tagPrefix,
+                    suppressStalledRetries = dc.stalledCooldownMinutes > 0L
                 ),
             scope = scope,
             leases = trackingLeases
-        ).apply { sharedTrackers = trackingSharedTrackers }
+        ).apply {
+            sharedTrackers = trackingSharedTrackers
+            this.stalledDownloads = stalledDownloads
+        }
     trackingSharedTrackers?.startWatcher(scope, downloadTracker)
     val reconciliation =
         DownloadReconciliationService(
@@ -379,7 +389,8 @@ private fun buildTracking(
                     dc.reconciliationEnabled,
                     dc.tagPrefix,
                     trackingLeases?.let { it.ttlSeconds + LEASE_RETRY_MARGIN_SECONDS }
-                )
+                ),
+            stalledDownloads = stalledDownloads
         )
     reconciliation.start(scope)
     return Tracking(downloadTracker, reconciliation, trackingSharedTrackers)
