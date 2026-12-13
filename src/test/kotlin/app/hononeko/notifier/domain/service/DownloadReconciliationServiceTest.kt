@@ -1094,9 +1094,8 @@ class DownloadReconciliationServiceTest {
                     notificationPublisher = publisher,
                     activeTrackerStore = store,
                     config = DownloadTrackerConfig(pollIntervalSeconds = 1, stalledTimeoutMinutes = 1),
-                    scope = testScope,
-                    stalledDownloads = stalledDownloads
-                )
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
             val reconciliation =
                 DownloadReconciliationService(
                     downloadClient = client,

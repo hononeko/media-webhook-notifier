@@ -1047,9 +1047,8 @@ class DownloadTrackerEngineTest {
                     notificationPublisher = publisher,
                     activeTrackerStore = InMemoryActiveTrackerStore(),
                     config = DownloadTrackerConfig(pollIntervalSeconds = 1, stalledTimeoutMinutes = 1),
-                    scope = testScope,
-                    stalledDownloads = stalledDownloads
-                )
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
             val grab =
                 MediaPayload.ArrGrab(
                     source = AppSource.SONARR,
@@ -1088,9 +1087,8 @@ class DownloadTrackerEngineTest {
                     notificationPublisher = publisher,
                     activeTrackerStore = InMemoryActiveTrackerStore(),
                     config = DownloadTrackerConfig(pollIntervalSeconds = 1, maxPollingMinutes = 1),
-                    scope = testScope,
-                    stalledDownloads = stalledDownloads
-                )
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
             val grab =
                 MediaPayload.ArrGrab(
                     source = AppSource.SONARR,
@@ -1148,9 +1146,8 @@ class DownloadTrackerEngineTest {
                     notificationPublisher = publisher,
                     activeTrackerStore = InMemoryActiveTrackerStore(),
                     config = DownloadTrackerConfig(pollIntervalSeconds = 1, stalledTimeoutMinutes = 1),
-                    scope = testScope,
-                    stalledDownloads = stalledDownloads
-                )
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
             val grab =
                 MediaPayload.ArrGrab(
                     source = AppSource.SONARR,
@@ -1182,9 +1179,8 @@ class DownloadTrackerEngineTest {
                     notificationPublisher = publisher,
                     activeTrackerStore = InMemoryActiveTrackerStore(),
                     config = DownloadTrackerConfig(pollIntervalSeconds = 1, missingGraceAttempts = 2),
-                    scope = testScope,
-                    stalledDownloads = stalledDownloads
-                )
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
             val grab =
                 MediaPayload.ArrGrab(
                     source = AppSource.SONARR,
@@ -1231,9 +1227,8 @@ class DownloadTrackerEngineTest {
                             stalledTimeoutMinutes = 1,
                             suppressStalledRetries = false
                         ),
-                    scope = testScope,
-                    stalledDownloads = stalledDownloads
-                )
+                    scope = testScope
+                ).apply { this.stalledDownloads = stalledDownloads }
             val grab =
                 MediaPayload.ArrGrab(
                     source = AppSource.SONARR,

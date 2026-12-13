@@ -371,9 +371,11 @@ private fun buildTracking(
                     suppressStalledRetries = dc.stalledCooldownMinutes > 0L
                 ),
             scope = scope,
-            leases = trackingLeases,
-            stalledDownloads = stalledDownloads
-        ).apply { sharedTrackers = trackingSharedTrackers }
+            leases = trackingLeases
+        ).apply {
+            sharedTrackers = trackingSharedTrackers
+            this.stalledDownloads = stalledDownloads
+        }
     trackingSharedTrackers?.startWatcher(scope, downloadTracker)
     val reconciliation =
         DownloadReconciliationService(

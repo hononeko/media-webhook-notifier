@@ -52,10 +52,10 @@ class DownloadTrackerEngine(
     private val config: DownloadTrackerConfig = DownloadTrackerConfig(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     // Null with the in-memory state store: locks there can't coordinate separate instances.
-    private val leases: TrackingLeases? = null,
-    private val stalledDownloads: StalledDownloads? = null
+    private val leases: TrackingLeases? = null
 ) : TrackDownloadUseCase {
     internal var sharedTrackers: SharedTrackerRegistry? = null
+    internal var stalledDownloads: StalledDownloads? = null
     private val pollIntervalSeconds: Long get() = config.pollIntervalSeconds
     private val maxPollingMinutes: Long get() = config.maxPollingMinutes
     private val stalledTimeoutMinutes: Long get() = config.stalledTimeoutMinutes
@@ -243,7 +243,7 @@ class DownloadTrackerEngine(
                     config.isEventEnabled(STALLED_EVENT)
                 )
                 trackingTags.cleanup(hash, handle)
-                recordStalled(hash, state.lastKnownProgress)
+                recordStalledDownload(hash, state.lastKnownProgress, config, trackingTags, stalledDownloads)
                 activeTrackerStore.cancel(hash)
                 sharedTrackers?.recordFinished(hash)
             }
@@ -375,7 +375,7 @@ class DownloadTrackerEngine(
                 config.isEventEnabled(STALLED_EVENT)
             )
             trackingTags.cleanup(hash, handle)
-            recordStalled(hash, progress)
+            recordStalledDownload(hash, progress, config, trackingTags, stalledDownloads)
             activeTrackerStore.cancel(hash)
             sharedTrackers?.recordFinished(hash)
             return true
@@ -385,31 +385,6 @@ class DownloadTrackerEngine(
         activeTrackerStore.updateProgress(hash, progress, state.stalledDurationSeconds)
         sharedTrackers?.recordProgress(hash, progress, state.stalledDurationSeconds)
         return false
-    }
-
-    private suspend fun recordStalled(
-        hash: String,
-        progress: DownloadItemProgress?
-    ) {
-        if (!config.suppressStalledRetries) return
-        val stalledHash = stalledHashOf(hash, progress) ?: return
-        trackingTags.markStalled(stalledHash)
-        stalledDownloads?.markStalled(stalledHash, progress?.downloadedBytes ?: 0L)
-    }
-
-    private fun stalledHashOf(
-        hash: String,
-        progress: DownloadItemProgress?
-    ): String? {
-        val items = progress?.items.orEmpty()
-        if (items.isEmpty()) return hash
-        val incomplete =
-            items
-                .filterNot { it.state.isComplete || it.progressPercent >= 100.0 }
-                .map { it.id.trim().lowercase() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-        return incomplete.takeIf { it.isNotEmpty() }?.joinToString("|")
     }
 
     private suspend fun dispatchProgressUpdate(
@@ -457,4 +432,32 @@ private suspend fun NotificationPublisherPort.finishLiveCard(
         complete -> completeProgress(handle, card)
         else -> cancelProgress(handle, card)
     }
+}
+
+private suspend fun recordStalledDownload(
+    hash: String,
+    progress: DownloadItemProgress?,
+    config: DownloadTrackerConfig,
+    trackingTags: TrackingTags,
+    stalledDownloads: StalledDownloads?
+) {
+    if (!config.suppressStalledRetries) return
+    val stalledHash = stalledHashOf(hash, progress) ?: return
+    trackingTags.markStalled(stalledHash)
+    stalledDownloads?.markStalled(stalledHash, progress?.downloadedBytes ?: 0L)
+}
+
+private fun stalledHashOf(
+    hash: String,
+    progress: DownloadItemProgress?
+): String? {
+    val items = progress?.items.orEmpty()
+    if (items.isEmpty()) return hash
+    val incomplete =
+        items
+            .filterNot { it.state.isComplete || it.progressPercent >= 100.0 }
+            .map { it.id.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    return incomplete.takeIf { it.isNotEmpty() }?.joinToString("|")
 }

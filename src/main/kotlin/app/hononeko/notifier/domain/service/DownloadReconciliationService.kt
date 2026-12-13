@@ -119,24 +119,17 @@ class DownloadReconciliationService(
 
     private suspend fun shouldAdoptUntagged(torrent: DownloadItemProgress): Boolean {
         val hash = torrent.normalizedHash()
-        if (torrent.hasTag(trackingTags.stalledTag)) {
-            logger.debug("Skipping stalled-tagged download during reconciliation: {} ({})", torrent.name, hash)
-            return false
+        val skipReason =
+            when {
+                torrent.hasTag(trackingTags.stalledTag) -> "stalled-tagged"
+                stalledDownloads?.isSuppressed(hash) == true -> "recently stalled"
+                !torrent.state.isActivelyDownloading -> "non-downloading (state=${torrent.state})"
+                else -> null
+            }
+        if (skipReason != null) {
+            logger.debug("Skipping {} download during reconciliation: {} ({})", skipReason, torrent.name, hash)
         }
-        if (stalledDownloads?.isSuppressed(hash) == true) {
-            logger.debug("Skipping recently stalled download during reconciliation: {} ({})", torrent.name, hash)
-            return false
-        }
-        if (!torrent.state.isActivelyDownloading) {
-            logger.debug(
-                "Skipping non-downloading torrent during reconciliation (state={}): {} ({})",
-                torrent.state,
-                torrent.name,
-                hash
-            )
-            return false
-        }
-        return true
+        return skipReason == null
     }
 
     /** The card a tagged download belongs to: its message, in its own chat or the default one. */
