@@ -64,6 +64,11 @@ internal object DownloadClientConfigLoader {
                     defaults.stalledTimeoutMinutes,
                     *keys("STALLED_TIMEOUT_MINUTES", "stalledTimeoutMinutes")
                 ),
+            stalledCooldownMinutes =
+                reader.getLong(
+                    defaults.stalledCooldownMinutes,
+                    *keys("STALLED_COOLDOWN_MINUTES", "stalledCooldownMinutes")
+                ),
             missingGraceAttempts =
                 reader.getInt(defaults.missingGraceAttempts, *keys("MISSING_GRACE_ATTEMPTS", "missingGraceAttempts")),
             debounceSeconds = reader.getLong(defaults.debounceSeconds, *keys("DEBOUNCE_SECONDS", "debounceSeconds")),

@@ -14,6 +14,7 @@ downloadClient:
   pollIntervalSeconds: 5
   maxPollingMinutes: 30
   stalledTimeoutMinutes: 15
+  stalledCooldownMinutes: 1440
   missingGraceAttempts: 6
   debounceSeconds: 5
   webuiPublicUrl: ""

@@ -6,12 +6,21 @@ import arrow.core.Either
 
 /**
  * The download-client tags that let a restarted notifier find a download's live card again: the message, whether it
- * went out as a photo, and the chat. [attach] writes them when tracking starts; [cleanup] removes them when it ends.
+ * went out as a photo, and the chat. [attach] writes them when tracking starts; [cleanup] removes them when it ends;
+ * [markStalled] / [clearStalled] manage the reusable `<prefix>stalled` marker that prevents reconciliation spam.
  */
 internal class TrackingTags(
     private val downloadClient: DownloadClientPort,
     private val tagPrefix: String
 ) {
+    companion object {
+        const val STALLED_SUFFIX = "stalled"
+
+        fun stalledTag(tagPrefix: String): String = "${tagPrefix}$STALLED_SUFFIX"
+    }
+
+    val stalledTag: String = stalledTag(tagPrefix)
+
     suspend fun attach(
         hash: String,
         handle: NotificationHandle,
@@ -25,9 +34,16 @@ internal class TrackingTags(
                     add("${tagPrefix}chat:${handle.channelOrChatId}")
                 }
                 handle.topicId?.let { add("${tagPrefix}topic:$it") }
-                handle.topicId?.let { add("${tagPrefix}topic:$it") }
             }
         downloadClient.addTags(hash, tags)
+    }
+
+    suspend fun markStalled(hash: String) {
+        downloadClient.addTags(hash, listOf(stalledTag))
+    }
+
+    suspend fun clearStalled(hash: String) {
+        downloadClient.removeTags(hash, listOf(stalledTag))
     }
 
     suspend fun cleanup(
@@ -53,7 +69,6 @@ internal class TrackingTags(
                 if (handle.channelOrChatId.isNotBlank()) {
                     add("${tagPrefix}chat:${handle.channelOrChatId}")
                 }
-                handle.topicId?.let { add("${tagPrefix}topic:$it") }
                 handle.topicId?.let { add("${tagPrefix}topic:$it") }
             }.toList()
 

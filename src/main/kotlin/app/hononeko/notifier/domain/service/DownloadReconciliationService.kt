@@ -34,12 +34,14 @@ class DownloadReconciliationService(
     private val trackDownloadUseCase: TrackDownloadUseCase,
     private val activeTrackerStore: ActiveTrackerStore,
     private val notificationPublisher: NotificationPublisherPort,
-    private val config: ReconciliationConfig = ReconciliationConfig()
+    private val config: ReconciliationConfig = ReconciliationConfig(),
+    private val stalledDownloads: StalledDownloads? = null
 ) {
     val enabled: Boolean get() = config.enabled
     val tagPrefix: String get() = config.tagPrefix
     private val intervalMinutes: Long get() = config.intervalMinutes
     private val logger = LoggerFactory.getLogger(DownloadReconciliationService::class.java)
+    private val trackingTags = TrackingTags(downloadClient, config.tagPrefix)
     private val totalRuns = AtomicLong(0)
     private val totalResumed = AtomicLong(0)
 
@@ -75,7 +77,11 @@ class DownloadReconciliationService(
 
         val tally = SweepTally()
         tagged.groupBy { cardOf(it) }.forEach { (card, torrents) -> tally.count(resumeCard(card, torrents)) }
-        untagged.forEach { tally.count(trackUntagged(it)) }
+        untagged.forEach { torrent ->
+            if (shouldAdoptUntagged(torrent)) {
+                tally.count(trackUntagged(torrent))
+            }
+        }
         report(tally)
         return tally.resumed
     }
@@ -83,7 +89,8 @@ class DownloadReconciliationService(
     /**
      * Active downloads plus tagged ones that finished while nothing tracked them (a rollout handoff, downtime):
      * resuming those lets the first tick send the completion card and remove the tags. Untagged finished downloads
-     * never had a card. `null` when the active downloads can't be read.
+     * never had a card, though a finished download carrying a stale `<tagPrefix>stalled` marker has it stripped here.
+     * `null` when the active downloads can't be read.
      */
     private suspend fun sweepCandidates(): List<DownloadItemProgress>? {
         val active =
@@ -91,15 +98,45 @@ class DownloadReconciliationService(
                 logger.debug("Torrent reconciliation failed to query active torrents: {}", error)
                 return null
             }
-        val finishedTagged =
-            downloadClient.getActiveDownloads("completed").fold(
-                { error ->
-                    logger.debug("Torrent reconciliation failed to query finished torrents: {}", error)
-                    emptyList()
-                },
-                { finished -> finished.filter { it.tag(tagPrefix, "msg") != null } }
-            )
+        val finished =
+            downloadClient.getActiveDownloads("completed").getOrElse { error ->
+                logger.debug("Torrent reconciliation failed to query finished torrents: {}", error)
+                emptyList()
+            }
+        val finishedTagged = finished.filter { it.tag(tagPrefix, "msg") != null }
+        finished
+            .filter { it.tag(tagPrefix, "msg") == null && it.hasTag(trackingTags.stalledTag) }
+            .forEach { completed ->
+                val hash = completed.normalizedHash()
+                if (hash.isNotBlank()) {
+                    logger.debug("Clearing stalled marker from completed download {} ({})", completed.name, hash)
+                    trackingTags.clearStalled(hash)
+                    stalledDownloads?.clear(hash)
+                }
+            }
         return (active + finishedTagged).distinctBy { it.normalizedHash() }
+    }
+
+    private suspend fun shouldAdoptUntagged(torrent: DownloadItemProgress): Boolean {
+        val hash = torrent.normalizedHash()
+        if (torrent.hasTag(trackingTags.stalledTag)) {
+            logger.debug("Skipping stalled-tagged download during reconciliation: {} ({})", torrent.name, hash)
+            return false
+        }
+        if (stalledDownloads?.isSuppressed(hash) == true) {
+            logger.debug("Skipping recently stalled download during reconciliation: {} ({})", torrent.name, hash)
+            return false
+        }
+        if (!torrent.state.isActivelyDownloading) {
+            logger.debug(
+                "Skipping non-downloading torrent during reconciliation (state={}): {} ({})",
+                torrent.state,
+                torrent.name,
+                hash
+            )
+            return false
+        }
+        return true
     }
 
     /** The card a tagged download belongs to: its message, in its own chat or the default one. */
@@ -209,7 +246,10 @@ class DownloadReconciliationService(
                     totalResumed.incrementAndGet()
                 }
                 TrackingStart.TRACKED_ELSEWHERE -> heldElsewhere++
-                TrackingStart.ALREADY_TRACKED, TrackingStart.DISABLED, null -> Unit
+                TrackingStart.ALREADY_TRACKED,
+                TrackingStart.STALLED_SUPPRESSED,
+                TrackingStart.DISABLED,
+                null -> Unit
             }
         }
     }
@@ -253,3 +293,5 @@ private fun DownloadItemProgress.tag(
     prefix: String,
     key: String
 ): String? = tags.firstOrNull { it.startsWith("$prefix$key:") }?.removePrefix("$prefix$key:")?.trim()
+
+private fun DownloadItemProgress.hasTag(tag: String): Boolean = tags.any { it == tag }

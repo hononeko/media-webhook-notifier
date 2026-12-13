@@ -31,6 +31,7 @@ class DownloadClientConfigTest {
                     "QBITTORRENT_POLL_INTERVAL_SECONDS" to "7",
                     "QBITTORRENT_MAX_POLLING_MINUTES" to "45",
                     "QBITTORRENT_STALLED_TIMEOUT_MINUTES" to "20",
+                    "QBITTORRENT_STALLED_COOLDOWN_MINUTES" to "720",
                     "QBITTORRENT_MISSING_GRACE_ATTEMPTS" to "9",
                     "QBITTORRENT_DEBOUNCE_SECONDS" to "3",
                     "QBITTORRENT_WEBUI_PUBLIC_URL" to "https://qbit.example.com",
@@ -47,6 +48,7 @@ class DownloadClientConfigTest {
                 pollIntervalSeconds = 7,
                 maxPollingMinutes = 45,
                 stalledTimeoutMinutes = 20,
+                stalledCooldownMinutes = 720,
                 missingGraceAttempts = 9,
                 debounceSeconds = 3,
                 webuiPublicUrl = "https://qbit.example.com",
@@ -67,12 +69,15 @@ class DownloadClientConfigTest {
                     "QBITTORRENT_POLL_INTERVAL_SECONDS" to "7",
                     "DOWNLOAD_CLIENT_TAG_PREFIX" to "mwn_new_",
                     "QBITTORRENT_TAG_PREFIX" to "mwn_old_",
+                    "DOWNLOAD_CLIENT_STALLED_COOLDOWN_MINUTES" to "180",
+                    "QBITTORRENT_STALLED_COOLDOWN_MINUTES" to "720",
                     "QBITTORRENT_DEBOUNCE_SECONDS" to "2"
                 )
             )
 
         assertEquals(10, config.downloadClient.pollIntervalSeconds)
         assertEquals("mwn_new_", config.downloadClient.tagPrefix)
+        assertEquals(180, config.downloadClient.stalledCooldownMinutes)
         assertEquals(2, config.downloadClient.debounceSeconds)
     }
 

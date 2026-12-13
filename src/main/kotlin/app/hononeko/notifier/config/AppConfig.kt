@@ -130,6 +130,7 @@ data class DownloadClientConfig(
     val pollIntervalSeconds: Long = 5,
     val maxPollingMinutes: Long = 30,
     val stalledTimeoutMinutes: Long = 15,
+    val stalledCooldownMinutes: Long = 1440,
     val missingGraceAttempts: Int = 6,
     val debounceSeconds: Long = 5,
     val webuiPublicUrl: String = "",
